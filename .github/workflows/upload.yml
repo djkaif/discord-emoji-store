@@ -1,0 +1,71 @@
+
+name: Upload Application Emojis
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Discord application to upload emojis to
+        required: true
+        type: choice
+        options:
+          - all
+          - superalpha
+          - peikaw
+      replacement:
+        description: Replace existing emojis manually
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emoji-upload
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Upload Emojis
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Upload emojis and generate modules
+        env:
+          DISCORD_APPLICATIONS: ${{ secrets.DISCORD_APPLICATIONS }}
+          TARGET: ${{ inputs.target }}
+          REPLACEMENT: ${{ inputs.replacement }}
+        run: |
+          python scripts/upload.py \
+            --target "$TARGET" \
+            --output dist \
+            --replace "$REPLACEMENT"
+
+      - name: Create downloadable archive
+        run: |
+          cd dist
+          zip -r ../emoji-store-output.zip .
+
+      - name: Upload generated modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: emoji-store-output
+          path: |
+            emoji-store-output.zip
+            dist/**/*.py
+          if-no-files-found: error
+          retention-days: 30
