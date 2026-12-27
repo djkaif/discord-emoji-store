@@ -12,6 +12,7 @@ on:
           - all
           - superalpha
           - peikaw
+          - YOUR_BOT_NAME # change this after forking
       replacement:
         description: Replace existing emojis manually
         required: true
