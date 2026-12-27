@@ -1,10 +1,10 @@
-
 import argparse
 import base64
 import json
 import mimetypes
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -121,39 +121,49 @@ def constant_name(name):
     return value
 
 
+def emoji_constant(item):
+    name = item["name"]
+    constant = constant_name(name)
+    emoji_id = item["id"]
+    animated = item.get("animated", False)
+    prefix = "a" if animated else ""
+
+    return f'{constant} = "<{prefix}:{name}:{emoji_id}>"'
+
+
 def generate_module(emojis, output):
     lines = [
-        '"""SuperAlpha Do application emojis."""',
+        '"""Discord application emojis."""',
         ""
     ]
 
     used_constants = set()
 
     for item in sorted(emojis, key=lambda x: x["name"]):
-        name = item["name"]
-        constant = constant_name(name)
+        constant = constant_name(item["name"])
 
         if constant in used_constants:
             raise RuntimeError(f"Duplicate Python constant: {constant}")
 
         used_constants.add(constant)
-
-        emoji_id = item["id"]
-        animated = item.get("animated", False)
-        prefix = "a" if animated else ""
-
-        lines.append(
-            f'{constant} = "<{prefix}:{name}:{emoji_id}>"'
-        )
+        lines.append(emoji_constant(item))
 
     lines.append("")
+
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
 
     return lines[2:-1]
 
 
-def upload_target(target, config, images, output, replace):
+def upload_target(
+    target,
+    config,
+    images,
+    output,
+    replace,
+    delete_all
+):
     application = config[target]
     application_id = str(application["application_id"])
     token = application["token"]
@@ -164,19 +174,42 @@ def upload_target(target, config, images, output, replace):
     session = requests.Session()
     session.headers.update({
         "Authorization": f"Bot {token}",
-        "User-Agent": "SuperAlpha-Emoji-Store/1.0"
+        "User-Agent": "Discord-Emoji-Store/1.0"
     })
 
-    existing = {
-        item["name"]: item
-        for item in list_emojis(session, application_id)
-    }
+    existing_emojis = list_emojis(session, application_id)
+
+    deleted = []
+
+    print(f"\nUploading to: {target}")
+
+    if delete_all:
+        print("Deleting all existing application emojis...")
+
+        for item in existing_emojis:
+            name = item["name"]
+
+            try:
+                delete_emoji(session, application_id, item["id"])
+                deleted.append(name)
+                print(f"Deleted: {name}")
+
+            except Exception as error:
+                raise RuntimeError(
+                    f"Could not delete existing emoji {name}: {error}"
+                )
+
+        existing = {}
+
+    else:
+        existing = {
+            item["name"]: item
+            for item in existing_emojis
+        }
 
     uploaded = []
     skipped = []
     errors = []
-
-    print(f"\nUploading to: {target}")
 
     for name, path in images.items():
         current = existing.get(name)
@@ -189,6 +222,7 @@ def upload_target(target, config, images, output, replace):
 
             if current and replace:
                 delete_emoji(session, application_id, current["id"])
+                deleted.append(name)
                 print(f"Deleted old emoji: {name}")
 
             result = create_emoji(
@@ -198,12 +232,7 @@ def upload_target(target, config, images, output, replace):
                 path
             )
 
-            uploaded.append(
-                f'{constant_name(name)} = '
-                f'"<{"a" if result.get("animated") else ""}:'
-                f'{name}:{result["id"]}>"'
-            )
-
+            uploaded.append(emoji_constant(result))
             print(f"Uploaded: {name}")
 
         except Exception as error:
@@ -213,15 +242,17 @@ def upload_target(target, config, images, output, replace):
     all_emojis = list_emojis(session, application_id)
     module_path = output / target / "emoji.py"
 
-    new_lines = generate_module(all_emojis, module_path)
+    all_lines = generate_module(all_emojis, module_path)
 
     return {
         "target": target,
         "uploaded": uploaded,
         "skipped": skipped,
+        "deleted": deleted,
         "errors": errors,
         "module": module_path,
         "new_lines": uploaded,
+        "all_lines": all_lines,
         "total": len(all_emojis)
     }
 
@@ -239,14 +270,33 @@ def write_summary(results):
             file.write(f'## {result["target"]}\n\n')
             file.write(f'- Uploaded: {len(result["uploaded"])}\n')
             file.write(f'- Skipped: {len(result["skipped"])}\n')
+            file.write(f'- Deleted: {len(result["deleted"])}\n')
             file.write(f'- Total application emojis: {result["total"]}\n')
             file.write(f'- Generated: `{result["module"]}`\n\n')
 
             if result["new_lines"]:
-                file.write("### New Python constants\n\n")
+                file.write("### Newly uploaded emojis\n\n")
                 file.write("```python\n")
                 file.write("\n".join(result["new_lines"]))
                 file.write("\n```\n\n")
+
+            file.write("### Complete application emoji collection\n\n")
+            file.write("```python\n")
+
+            if result["all_lines"]:
+                file.write("\n".join(result["all_lines"]))
+            else:
+                file.write("# No application emojis found.")
+
+            file.write("\n```\n\n")
+
+            if result["deleted"]:
+                file.write("### Deleted emojis\n\n")
+
+                for name in result["deleted"]:
+                    file.write(f"- `{name}`\n")
+
+                file.write("\n")
 
             if result["errors"]:
                 file.write("### Errors\n\n")
@@ -259,12 +309,16 @@ def write_summary(results):
 
 def main():
     parser = argparse.ArgumentParser()
+
     parser.add_argument("--target", required=True)
     parser.add_argument("--output", default="dist")
     parser.add_argument("--replace", default="false")
+    parser.add_argument("--delete-all", default="false")
+
     args = parser.parse_args()
 
     replace = args.replace.lower() in ("true", "1", "yes")
+    delete_all = args.delete_all.lower() in ("true", "1", "yes")
 
     raw_config = os.getenv("DISCORD_APPLICATIONS")
 
@@ -290,21 +344,36 @@ def main():
                 config,
                 images,
                 output,
-                replace
+                replace,
+                delete_all
             )
+
             results.append(result)
 
         except Exception as error:
             print(f"Target failed ({target}): {error}")
+
             results.append({
                 "target": target,
                 "uploaded": [],
                 "skipped": [],
+                "deleted": [],
                 "errors": [str(error)],
                 "module": "Not generated",
                 "new_lines": [],
+                "all_lines": [],
                 "total": 0
             })
+
+    if args.target != "all" and len(results) == 1:
+        module = results[0]["module"]
+
+        if isinstance(module, Path) and module.is_file():
+            root_module = output / "emoji.py"
+            root_module.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(module, root_module)
+
+            print(f"\nGenerated single-bot module: {root_module}")
 
     write_summary(results)
 

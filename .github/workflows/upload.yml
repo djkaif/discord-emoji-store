@@ -1,4 +1,3 @@
-
 name: Upload Application Emojis
 
 on:
@@ -13,8 +12,15 @@ on:
           - superalpha
           - peikaw
           - YOUR_BOT_NAME # change this after forking
+
       replacement:
-        description: Replace existing emojis manually
+        description: Replace existing emojis with matching names
+        required: true
+        type: boolean
+        default: false
+
+      delete_all:
+        description: Delete ALL existing application emojis before uploading
         required: true
         type: boolean
         default: false
@@ -50,11 +56,13 @@ jobs:
           DISCORD_APPLICATIONS: ${{ secrets.DISCORD_APPLICATIONS }}
           TARGET: ${{ inputs.target }}
           REPLACEMENT: ${{ inputs.replacement }}
+          DELETE_ALL: ${{ inputs.delete_all }}
         run: |
           python scripts/upload.py \
             --target "$TARGET" \
             --output dist \
-            --replace "$REPLACEMENT"
+            --replace "$REPLACEMENT" \
+            --delete-all "$DELETE_ALL"
 
       - name: Create downloadable archive
         run: |
@@ -67,6 +75,6 @@ jobs:
           name: emoji-store-output
           path: |
             emoji-store-output.zip
-            dist/**/*.py
+            dist/
           if-no-files-found: error
           retention-days: 30
